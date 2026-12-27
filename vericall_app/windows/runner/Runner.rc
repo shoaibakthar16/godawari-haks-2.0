@@ -92,9 +92,9 @@ BEGIN
             VALUE "CompanyName", "com.example" "\0"
             VALUE "FileDescription", "DeepShield" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "vericall_app" "\0"
+            VALUE "InternalName", "DeepShield" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.example. All rights reserved." "\0"
-            VALUE "OriginalFilename", "vericall_app.exe" "\0"
+            VALUE "OriginalFilename", "DeepShield.exe" "\0"
             VALUE "ProductName", "DeepShield" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END

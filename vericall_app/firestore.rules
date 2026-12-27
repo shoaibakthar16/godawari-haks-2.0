@@ -1,0 +1,247 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures
+// for VeriCall (aligned with lib/models/analysis_result.dart and
+// lib/services/privacy_monitor_service.dart):
+//
+// Collection: scans
+// Document ID: auto-generated or client-chosen unique ID
+// Fields:
+//   - uid: string (required, immutable, == request.auth.uid) - Owner user ID
+//   - risk_score: int (required, 0..100) - Composite deepfake/scam risk score
+//   - risk_level: string (required, enum: LOW | MEDIUM | HIGH)
+//   - verdict: string (required, enum: REAL | SUSPICIOUS | FAKE)
+//   - confidence_percent: int (required, 0..100)
+//   - voice_fake_probability: number (required, 0.0..1.0)
+//   - face_fake_probability: number | null (optional, 0.0..1.0 when non-null)
+//   - voice_verdict: string (optional, enum: REAL | SUSPICIOUS | FAKE)
+//   - face_verdict: string (optional, enum: REAL | SUSPICIOUS | FAKE | UNAVAILABLE)
+//   - scam_probability: number (required, 0.0..1.0)
+//   - transcript: string (required, 0..20000 chars)
+//   - matched_phrases: list (required, max 100 items) - Note: CEL cannot loop over list elements
+//   - reasons: list (required, max 50 items) - Note: CEL cannot loop over list elements
+//   - model_scores: map (required, max 20 entries)
+//   - agreement: string (optional, 0..200 chars)
+//   - audio_mode: string (optional, 0..50 chars)
+//   - filename: string | null (optional, 0..255 chars when non-null)
+//   - created_at: timestamp (required, immutable, recent on create)
+//
+// Collection: privacy_logs
+// Document ID: auto-generated or client-chosen unique ID
+// Fields:
+//   - uid: string (required, immutable, == request.auth.uid) - Owner user ID
+//   - device: string (required, immutable, enum: Camera | Microphone | Location)
+//   - app_name: string (required, immutable, 1..255 chars)
+//   - is_allowed: bool (required) - Whether app was in the user's allowlist
+//   - is_active: bool (optional) - Cannot transition from false back to true
+//   - started_at: timestamp (required, immutable, recent on create)
+//   - ended_at: timestamp | null (optional, >= started_at when non-null)
+//   - duration_seconds: number (optional, 0..604800) - Max 7 days
+//
+// Access Pattern Note:
+//   Client queries MUST filter by `where('uid', isEqualTo: request.auth.uid)`
+//   to satisfy the owner-only `read` rule.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the existing document
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
+    // Check if the incoming document's uid matches the authenticated user
+    function uidMatchesAuth() {
+      return isAuthenticated()
+        && 'uid' in request.resource.data
+        && request.resource.data.uid is string
+        && request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data)
+        || request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist in the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed fields (no schema pollution)
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Ensure immutable fields cannot be modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a timestamp is recent (within the last 5 minutes and not in the future)
+    function isRecent(time) {
+      return time is timestamp
+        && time > request.time - duration.value(5, 'm')
+        && time <= request.time;
+    }
+
+    // Validate a numeric probability in [0, 1]
+    function isProbability(val) {
+      return val is number && val >= 0.0 && val <= 1.0;
+    }
+
+    // Validate a list exists as a list and enforces max item count
+    function isValidList(list, maxSize) {
+      return list is list && list.size() <= maxSize;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidScan(data) {
+      let allowedFields = [
+        'uid',
+        'risk_score',
+        'risk_level',
+        'verdict',
+        'confidence_percent',
+        'voice_fake_probability',
+        'face_fake_probability',
+        'voice_verdict',
+        'face_verdict',
+        'scam_probability',
+        'transcript',
+        'matched_phrases',
+        'reasons',
+        'model_scores',
+        'agreement',
+        'audio_mode',
+        'filename',
+        'created_at'
+      ];
+      let requiredFields = [
+        'uid',
+        'risk_score',
+        'risk_level',
+        'verdict',
+        'confidence_percent',
+        'voice_fake_probability',
+        'scam_probability',
+        'transcript',
+        'matched_phrases',
+        'reasons',
+        'model_scores',
+        'created_at'
+      ];
+      let validVerdicts = ['REAL', 'SUSPICIOUS', 'FAKE'];
+
+      return hasOnlyAllowedFields(allowedFields)
+        && hasRequiredFields(requiredFields)
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.risk_score is int && data.risk_score >= 0 && data.risk_score <= 100
+        && data.risk_level in ['LOW', 'MEDIUM', 'HIGH']
+        && data.verdict in validVerdicts
+        && data.confidence_percent is int && data.confidence_percent >= 0 && data.confidence_percent <= 100
+        && isProbability(data.voice_fake_probability)
+        && (!('face_fake_probability' in data) || data.face_fake_probability == null || isProbability(data.face_fake_probability))
+        && (!('voice_verdict' in data) || data.voice_verdict in validVerdicts)
+        && (!('face_verdict' in data) || data.face_verdict in ['REAL', 'SUSPICIOUS', 'FAKE', 'UNAVAILABLE'])
+        && isProbability(data.scam_probability)
+        && data.transcript is string && data.transcript.size() <= 20000
+        && isValidList(data.matched_phrases, 100)
+        && isValidList(data.reasons, 50)
+        && data.model_scores is map && data.model_scores.size() <= 20
+        && (!('agreement' in data) || (data.agreement is string && data.agreement.size() <= 200))
+        && (!('audio_mode' in data) || (data.audio_mode is string && data.audio_mode.size() <= 50))
+        && (!('filename' in data) || data.filename == null || (data.filename is string && data.filename.size() <= 255))
+        && data.created_at is timestamp;
+    }
+
+    function isValidPrivacyLog(data) {
+      let allowedFields = [
+        'uid',
+        'device',
+        'app_name',
+        'is_allowed',
+        'is_active',
+        'started_at',
+        'ended_at',
+        'duration_seconds'
+      ];
+      let requiredFields = [
+        'uid',
+        'device',
+        'app_name',
+        'is_allowed',
+        'started_at'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields)
+        && hasRequiredFields(requiredFields)
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.device in ['Camera', 'Microphone', 'Location']
+        && data.app_name is string && data.app_name.size() >= 1 && data.app_name.size() <= 255
+        && data.is_allowed is bool
+        && (!('is_active' in data) || data.is_active is bool)
+        && data.started_at is timestamp
+        && (!('ended_at' in data) || data.ended_at == null || (data.ended_at is timestamp && data.ended_at >= data.started_at))
+        && (!('duration_seconds' in data) || (data.duration_seconds is number && data.duration_seconds >= 0 && data.duration_seconds <= 604800));
+    }
+
+    // Prevent reopening a privacy access log that has already ended
+    function isValidPrivacyLogTransition() {
+      return !(resource.data.get('is_active', false) == false
+               && request.resource.data.get('is_active', false) == true);
+    }
+
+    // ===============================================================
+    // Collections
+    // ===============================================================
+
+    // Deepfake / scam scan history (append-only; owner can read, create, and delete)
+    match /scans/{scanId} {
+      allow read: if isDocOwner();
+      allow create: if uidMatchesAuth()
+        && isValidScan(request.resource.data)
+        && isRecent(request.resource.data.created_at);
+      allow update: if false;
+      allow delete: if isDocOwner();
+    }
+
+    // Camera / Microphone / Location access logs (owner-scoped)
+    match /privacy_logs/{logId} {
+      allow read: if isDocOwner();
+      allow create: if uidMatchesAuth()
+        && isValidPrivacyLog(request.resource.data)
+        && isRecent(request.resource.data.started_at);
+      allow update: if isDocOwner()
+        && uidNotModified()
+        && areImmutableFieldsUnchanged(['uid', 'device', 'app_name', 'started_at'])
+        && isValidPrivacyLog(request.resource.data)
+        && isValidPrivacyLogTransition();
+      allow delete: if isDocOwner();
+    }
+
+    // Default deny all other collections and documents
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

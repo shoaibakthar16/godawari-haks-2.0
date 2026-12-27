@@ -1,4 +1,4 @@
-"""Modal.com serverless GPU deployment for VeriCall (T4 16 GB VRAM).
+"""Modal.com serverless GPU deployment for VeriCall (L4 24 GB VRAM).
 
 Deploy:
     pip install modal
@@ -56,7 +56,7 @@ image = (
 
 @app.function(
     image=image,
-    gpu="T4",
+    gpu="L4",
     cpu=2.0,
     memory=16384,
     volumes={"/root/.cache/huggingface": hf_cache},
